@@ -1,0 +1,30 @@
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+config.local.*
+
+# WhatsApp authentication/session state
+.wwebjs_auth/
+.wwebjs_cache/
+session/
+sessions/
+
+# Runtime data
+*.db
+*.db-shm
+*.db-wal
+data/
+logs/
+
+# Dependencies and generated output
+node_modules/
+dist/
+coverage/
+*.log
+
+# Review corpus exports contain locally reviewed message examples
+review-corpus/
+
+# macOS
+.DS_Store
