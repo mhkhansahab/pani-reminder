@@ -117,26 +117,31 @@ export class RealWhatsAppAdapter implements WhatsAppAdapter {
   private bindEvents(): void {
     this.client.on("qr", (qr: string) => {
       this.ready = false;
+      this.options.logger.warn("WhatsApp QR authentication required");
       void this.emitState("qr_required");
       if (this.options.showQr) qrcode.generate(qr, { small: true });
     });
     this.client.on("authenticated", () => {
+      this.options.logger.info("WhatsApp authenticated; waiting for ready");
       void this.emitState("connecting");
     });
     this.client.on("ready", () => {
       this.ready = true;
       this.authFailed = false;
       this.reconnectAttempt = 0;
+      this.options.logger.info("WhatsApp ready");
       void this.emitState("ready");
     });
     this.client.on("auth_failure", () => {
       this.ready = false;
       this.authFailed = true;
+      this.options.logger.error("WhatsApp authentication failed");
       void this.emitState("auth_failed");
     });
-    this.client.on("disconnected", () => {
+    this.client.on("disconnected", (reason: string) => {
       this.ready = false;
       if (this.shuttingDown) return;
+      this.options.logger.warn({ reason }, "WhatsApp disconnected");
       void this.emitState("disconnected");
       this.scheduleReconnect();
     });
@@ -159,8 +164,32 @@ export class RealWhatsAppAdapter implements WhatsAppAdapter {
     handlers: MessageHandler[],
     edited: boolean
   ): Promise<void> {
+    this.options.logger.info(
+      {
+        chatIdHash: sha256(message.from),
+        messageIdHash: sha256(message.id._serialized),
+        fromMe: message.fromMe,
+        type: message.type,
+        hasText: Boolean(message.body.trim()),
+        bodyLength: message.body.length,
+        edited
+      },
+      "WhatsApp message event received"
+    );
     const mapped = await this.mapMessage(message, edited);
-    if (!mapped) return;
+    if (!mapped) {
+      this.options.logger.info(
+        {
+          chatIdHash: sha256(message.from),
+          messageIdHash: sha256(message.id._serialized),
+          fromMe: message.fromMe,
+          type: message.type,
+          hasText: Boolean(message.body.trim())
+        },
+        "WhatsApp message event ignored before ingestion"
+      );
+      return;
+    }
     await Promise.all(handlers.map((handler) => handler(mapped)));
   }
 

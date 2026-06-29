@@ -70,6 +70,8 @@ export class Application {
 
   private async handleState(state: ConnectionState): Promise<void> {
     this.repository.setState("connection_state", state);
+    this.repository.setState("connection_state_changed_at", this.clock.now().toISOString());
+    this.logger.info({ state }, "WhatsApp connection state changed");
     if (state === "ready") {
       this.ingestionEnabled = false;
       this.repository.setState("last_ready_at", this.clock.now().toISOString());
@@ -83,7 +85,7 @@ export class Application {
       return;
     }
     this.ingestionEnabled = false;
-    if (state === "auth_failed" || state === "disconnected") {
+    if (state === "qr_required" || state === "auth_failed" || state === "disconnected") {
       this.notifier.connectionProblem(state);
     }
   }

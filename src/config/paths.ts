@@ -15,9 +15,7 @@ export function resolveAppPaths(env: NodeJS.ProcessEnv = process.env): AppPaths 
   const dataDir = resolve(
     env.PANI_REMINDER_DATA_DIR ?? join(homedir(), "Library/Application Support/PaniReminder")
   );
-  const logDir = resolve(
-    env.PANI_REMINDER_LOG_DIR ?? join(homedir(), "Library/Logs/PaniReminder")
-  );
+  const logDir = resolve(env.PANI_REMINDER_LOG_DIR ?? join(homedir(), "Library/Logs/PaniReminder"));
 
   return {
     dataDir,

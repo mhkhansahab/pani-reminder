@@ -46,6 +46,7 @@ export function installService(paths: AppPaths): string {
   <key>KeepAlive</key>
   <dict><key>SuccessfulExit</key><false/></dict>
   <key>ThrottleInterval</key><integer>30</integer>
+  <key>ExitTimeOut</key><integer>30</integer>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PANI_REMINDER_DATA_DIR</key><string>${xml(paths.dataDir)}</string>
@@ -71,8 +72,15 @@ export function uninstallService(): void {
 export function controlService(action: "start" | "stop" | "restart"): void {
   const service = `${userDomain()}/${LABEL}`;
   if (action === "start") runLaunchctl(["kickstart", service], true);
-  if (action === "stop") runLaunchctl(["kill", "SIGTERM", service], true);
-  if (action === "restart") runLaunchctl(["kickstart", "-k", service], true);
+  if (action === "stop") {
+    runLaunchctl(["kill", "SIGTERM", service], true);
+    waitForStopped(30_000);
+  }
+  if (action === "restart") {
+    runLaunchctl(["kill", "SIGTERM", service], true);
+    waitForStopped(30_000);
+    runLaunchctl(["kickstart", service], true);
+  }
 }
 
 export function serviceStatus(): string {
@@ -95,4 +103,17 @@ function runLaunchctl(args: string[], fail: boolean): string {
     if (fail) throw error;
     return "Service is not loaded.";
   }
+}
+
+function waitForStopped(timeoutMs: number): void {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isServiceRunning()) return;
+    sleep(250);
+  }
+  throw new Error("Timed out waiting for service to stop");
+}
+
+function sleep(milliseconds: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }

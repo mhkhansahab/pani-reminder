@@ -24,6 +24,8 @@ export class MacDesktopNotifier implements DesktopNotifier {
       message:
         state === "auth_failed"
           ? "WhatsApp authentication expired. Run the local auth command and scan a new QR code."
+          : state === "qr_required"
+            ? "WhatsApp needs a QR scan. Stop the service, run the local auth command, and link the device."
           : "WhatsApp is disconnected. Water updates and reminders are paused.",
       sound: true
     });

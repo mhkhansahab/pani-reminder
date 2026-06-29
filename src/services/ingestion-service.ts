@@ -16,7 +16,22 @@ export class IngestionService {
   ) {}
 
   process(message: IncomingMessage): { inboundId: string | null; parsed?: ParsedMessage } {
-    if (message.chatId !== this.config.sourceChatId || !message.originalText.trim()) {
+    if (message.chatId !== this.config.sourceChatId) {
+      this.logger.info(
+        {
+          chatIdHash: sha256(message.chatId),
+          configuredSourceChatIdHash: sha256(this.config.sourceChatId),
+          messageKeyHash: sha256(message.messageKey)
+        },
+        "message ignored because it is not from configured source group"
+      );
+      return { inboundId: null };
+    }
+    if (!message.originalText.trim()) {
+      this.logger.info(
+        { messageKeyHash: sha256(message.messageKey) },
+        "source message ignored because text is empty"
+      );
       return { inboundId: null };
     }
 
@@ -40,6 +55,17 @@ export class IngestionService {
     const revisionOf = message.isEdited
       ? this.repository.findInboundByExternalKey(externalKey)
       : null;
+    this.logger.info(
+      {
+        messageKeyHash: externalKey,
+        parsedStatus: parsed.status,
+        appliesToHome: parsed.appliesToHome,
+        eventKind: parsed.eventKind,
+        occurrenceCount: parsed.occurrences.length,
+        ambiguityReasons: parsed.ambiguityReasons
+      },
+      "source message parsed"
+    );
 
     return this.repository.transaction(() => {
       const inboundId = this.repository.insertInbound({
@@ -54,7 +80,10 @@ export class IngestionService {
         parsed,
         processingStatus: likelyDuplicate ? "duplicate" : parsed.status
       });
-      if (!inboundId) return { inboundId: null, parsed };
+      if (!inboundId) {
+        this.logger.info({ messageKeyHash: externalKey }, "source message already recorded");
+        return { inboundId: null, parsed };
+      }
 
       if (message.quoted) {
         const target = this.repository.findInboundByExternalKey(sha256(message.quoted.messageKey));
@@ -73,12 +102,19 @@ export class IngestionService {
       if (likelyDuplicate) {
         this.repository.addRelation(inboundId, "duplicate_of", likelyDuplicate);
         this.repository.setState("source_checkpoint", externalKey);
+        this.logger.info({ inboundId }, "source message recorded as duplicate");
         return { inboundId, parsed };
       }
       if (parsed.status === "low_confidence") {
         this.repository.insertReview(inboundId, parsed);
+        this.logger.info({ inboundId }, "source message sent to review queue");
       } else if (parsed.status === "actionable" && parsed.appliesToHome === true) {
         this.applyActionable(inboundId, message, parsed, revisionOf?.id);
+      } else {
+        this.logger.info(
+          { inboundId, parsedStatus: parsed.status, appliesToHome: parsed.appliesToHome },
+          "source message recorded without delivery"
+        );
       }
       this.repository.setState("source_checkpoint", externalKey);
       return { inboundId, parsed };
@@ -131,6 +167,7 @@ export class IngestionService {
       firstAttemptDeadline: new Date(now.getTime() + 60 * 60_000).toISOString(),
       retryExpiresAt: new Date(now.getTime() + 60 * 60_000).toISOString()
     });
+    this.logger.info({ inboundId, kind: updateKind }, "family update delivery created");
 
     if (eventKind === "cancellation") return;
     for (const occurrence of parsed.occurrences) {
@@ -173,6 +210,10 @@ export class IngestionService {
       firstAttemptDeadline: new Date(start.getTime() + 60_000).toISOString(),
       retryExpiresAt: new Date(start.getTime() + 5 * 60_000).toISOString()
     });
+    this.logger.info(
+      { inboundId, scheduleId, eligibleAt: occurrence.startUtc },
+      "reminder delivery created"
+    );
   }
 
   private correlate(

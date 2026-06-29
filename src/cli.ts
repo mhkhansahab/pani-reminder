@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
@@ -30,7 +30,8 @@ const clock = new SystemClock();
 async function main(): Promise<void> {
   const [command, subcommand, ...rest] = process.argv.slice(2);
 
-  if (command === "auth") return auth();
+  if (command === "auth" && !subcommand) return auth();
+  if (command === "auth" && subcommand === "reset") return authReset();
   if (command === "groups" && subcommand === "list") return groupsList();
   if (command === "config" && subcommand === "set-groups") return configSetGroups(rest);
   if (command === "config" && subcommand === "show") return configShow();
@@ -53,6 +54,28 @@ async function auth(): Promise<void> {
   const adapter = await connect(true);
   console.log("Authentication successful. Session state was persisted.");
   await adapter.destroy();
+}
+
+async function authReset(): Promise<void> {
+  if (isServiceRunning()) {
+    throw new Error("Stop the service first with `npm run cli -- service stop`.");
+  }
+  if (
+    !(await confirm(
+      "Move the saved WhatsApp session aside? You will need to link this Mac again with a QR code."
+    ))
+  ) {
+    return;
+  }
+  if (!existsSync(paths.sessionDir)) {
+    console.log("No WhatsApp session directory exists.");
+    return;
+  }
+  const backupPath = `${paths.sessionDir}.backup-${clock.now().toISOString().replace(/[:.]/g, "-")}`;
+  renameSync(paths.sessionDir, backupPath);
+  mkdirSync(paths.sessionDir, { recursive: true, mode: 0o700 });
+  console.log(`WhatsApp session moved to: ${backupPath}`);
+  console.log("Now run: npm run cli -- auth");
 }
 
 async function groupsList(): Promise<void> {
@@ -131,10 +154,12 @@ function status(): void {
       JSON.stringify(
         {
           connectionState: repository.getState("connection_state") ?? "unknown",
+          connectionStateChangedAt: repository.getState("connection_state_changed_at"),
           lastReadyAt: repository.getState("last_ready_at"),
           sourceGroup: redactId(config.sourceChatId),
           familyGroup: redactId(config.familyChatId),
           deliveryEnabled: config.deliveryEnabled,
+          recommendation: statusRecommendation(repository.getState("connection_state")),
           lastCleanup: repository.getState("last_maintenance_run"),
           ...repository.statusSummary()
         },
@@ -257,6 +282,7 @@ async function connect(showQr: boolean): Promise<RealWhatsAppAdapter> {
   }
   const logger = createLogger(paths);
   const adapter = new RealWhatsAppAdapter({ sessionDir: paths.sessionDir, showQr, logger });
+  let lastState: ConnectionState | "unknown" = "unknown";
   let resolveReady: (() => void) | null = null;
   let rejectReady: ((error: Error) => void) | null = null;
   const ready = new Promise<void>((resolve, reject) => {
@@ -264,6 +290,15 @@ async function connect(showQr: boolean): Promise<RealWhatsAppAdapter> {
     rejectReady = reject;
   });
   adapter.onState(async (state: ConnectionState) => {
+    lastState = state;
+    logger.info({ state, showQr }, "WhatsApp CLI connection state changed");
+    if (state === "qr_required" && !showQr) {
+      rejectReady?.(
+        new Error(
+          "WhatsApp needs QR authentication. Run `npm run cli -- auth` and scan the QR code."
+        )
+      );
+    }
     if (state === "ready") resolveReady?.();
     if (state === "auth_failed") rejectReady?.(new Error("WhatsApp authentication failed"));
   });
@@ -271,10 +306,27 @@ async function connect(showQr: boolean): Promise<RealWhatsAppAdapter> {
     rejectReady?.(error instanceof Error ? error : new Error(String(error)));
   });
   const timeout = setTimeout(
-    () => rejectReady?.(new Error("Timed out waiting for WhatsApp")),
+    () =>
+      rejectReady?.(
+        new Error(
+          `Timed out waiting for WhatsApp. Last state: ${lastState}. Try \`npm run cli -- auth\`; if that also times out, run \`npm run cli -- auth reset\` and link again.`
+        )
+      ),
     120_000
   );
-  await ready.finally(() => clearTimeout(timeout));
+  try {
+    await ready;
+  } catch (error) {
+    await adapter.destroy().catch((destroyError: unknown) => {
+      logger.warn(
+        { error: destroyError },
+        "failed to clean up WhatsApp adapter after connection failure"
+      );
+    });
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
   return adapter;
 }
 
@@ -322,6 +374,7 @@ function anonymize(text: string): string {
 function usage(): void {
   console.log(`Usage:
   npm run cli -- auth
+  npm run cli -- auth reset
   npm run cli -- groups list
   npm run cli -- config set-groups --source <id> --family <id>
   npm run cli -- config show
@@ -333,6 +386,20 @@ function usage(): void {
   npm run cli -- checkpoint reset
   npm run cli -- service install|uninstall|start|stop|restart|status
   npm run cli -- maintenance integrity|cleanup`);
+}
+
+function statusRecommendation(state: string | null): string | null {
+  if (state === "ready") return null;
+  if (state === "qr_required") {
+    return "Stop the service, run `npm run cli -- auth`, scan the QR code, then start the service.";
+  }
+  if (state === "auth_failed") {
+    return "Run `npm run cli -- auth`; if it still fails, run `npm run cli -- auth reset` and link again.";
+  }
+  if (state === "connecting" || state === "starting" || state === "disconnected" || !state) {
+    return "Stop the service and run `npm run cli -- auth`. If auth times out, run `npm run cli -- auth reset` and link again.";
+  }
+  return null;
 }
 
 void main().catch((error: unknown) => {
