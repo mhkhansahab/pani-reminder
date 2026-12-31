@@ -1,4 +1,4 @@
-export const PARSER_VERSION = "1.0.0";
+export const PARSER_VERSION = "1.1.0";
 
 export type EventKind = "new" | "correction" | "delay" | "cancellation";
 export type ParseStatus = "actionable" | "irrelevant" | "low_confidence";
@@ -38,7 +38,6 @@ export interface ParsedMessage {
   status: ParseStatus;
   eventKind?: EventKind;
   areas: AreaSelector[];
-  appliesToHome: boolean | "unknown";
   occurrences: ParsedOccurrence[];
   ambiguityReasons: string[];
   normalizedText: string;

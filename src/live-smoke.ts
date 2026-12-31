@@ -1,4 +1,4 @@
-import { loadConfig } from "./config/config";
+import { loadConfig, selectHousehold } from "./config/config";
 import { ensureSecureDirectories, resolveAppPaths } from "./config/paths";
 import { SystemClock } from "./core/clock";
 import { formatTestMessage } from "./format/formatter";
@@ -14,6 +14,7 @@ async function main(): Promise<void> {
   const paths = resolveAppPaths();
   ensureSecureDirectories(paths);
   const config = loadConfig(paths);
+  const household = selectHousehold(config, process.env.PANI_REMINDER_SMOKE_HOME);
   const logger = createLogger(paths);
   const adapter = new RealWhatsAppAdapter({ sessionDir: paths.sessionDir, showQr: false, logger });
   const ready = new Promise<void>((resolve, reject) => {
@@ -28,11 +29,11 @@ async function main(): Promise<void> {
   if (!groups.some((group) => group.id === config.sourceChatId)) {
     throw new Error("Configured source group is inaccessible");
   }
-  if (!groups.some((group) => group.id === config.familyChatId)) {
+  if (!groups.some((group) => group.id === household.familyChatId)) {
     throw new Error("Configured family group is inaccessible");
   }
-  const body = `${formatTestMessage(new SystemClock().now())}\n\nLive smoke check.`;
-  await adapter.sendMessage(config.familyChatId, body);
+  const body = `${formatTestMessage(household.home, new SystemClock().now())}\n\nLive smoke check.`;
+  await adapter.sendMessage(household.familyChatId, body);
   await adapter.destroy();
   console.log("Live smoke delivery succeeded.");
 }

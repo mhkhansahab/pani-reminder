@@ -1,6 +1,6 @@
 # ADR 0035: Keep the MVP Single-Household
 
-- Status: Accepted
+- Status: Superseded by [ADR 0041](0041-multiple-households.md)
 - Date: 2026-06-25
 
 ## Context

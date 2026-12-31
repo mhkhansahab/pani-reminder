@@ -2,7 +2,7 @@
   "name": "pani-reminder",
   "version": "0.1.0",
   "private": true,
-  "description": "Pani Reminder: local WhatsApp water-schedule automation for one household.",
+  "description": "Pani Reminder: local WhatsApp water-schedule automation for one or more households.",
   "type": "commonjs",
   "main": "dist/main.js",
   "engines": {

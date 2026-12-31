@@ -19,7 +19,7 @@ export function normalizeText(original: string): string {
     .replace(/[–—−]/g, "-")
     .replace(/[“”]/g, '"')
     .replace(/[‘’]/g, "'")
-    .replace(/\ba\s*[- ]?\s*(\d{1,4})\b/g, "a $1")
+    .replace(/\b([a-z])\s*[- ]?\s*(\d{1,4})\b/g, "$1 $2")
     .replace(/[.!،]+(?=\s|$)/g, "")
     .replace(/[ \t]+/g, " ")
     .replace(/\s*\n\s*/g, "\n")

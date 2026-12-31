@@ -9,12 +9,12 @@ describe("database and repository", () => {
     const { paths, cleanup } = temporaryPaths();
     const first = openDatabase(paths);
     expect(first.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({
-      count: 1
+      count: 2
     });
     first.close();
     const second = openDatabase(paths);
     expect(second.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({
-      count: 1
+      count: 2
     });
     second.close();
     cleanup();

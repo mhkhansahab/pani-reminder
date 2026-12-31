@@ -8,13 +8,19 @@ import { IngestionService } from "../src/services/ingestion-service";
 import { FakeWhatsAppAdapter } from "../src/whatsapp/fake-adapter";
 import { silentLogger, temporaryPaths } from "./helpers";
 
+const FAMILY = "family@g.us";
+
 const config: AppConfig = {
   sourceChatId: "source@g.us",
-  familyChatId: "family@g.us",
-  home: { prefix: "A", number: 224 },
+  households: [
+    {
+      home: { prefix: "A", number: 224 },
+      familyChatId: FAMILY,
+      successfulTestAt: "2026-06-25T12:00:00.000Z"
+    }
+  ],
   timezone: "Asia/Karachi",
-  deliveryEnabled: true,
-  successfulTestAt: "2026-06-25T12:00:00.000Z"
+  deliveryEnabled: true
 };
 
 describe("ingestion through durable delivery", () => {
@@ -26,7 +32,7 @@ describe("ingestion through durable delivery", () => {
     const repository = new Repository(database, clock);
     const adapter = new FakeWhatsAppAdapter([
       { id: config.sourceChatId, name: "Water" },
-      { id: config.familyChatId, name: "Family" }
+      { id: FAMILY, name: "Family" }
     ]);
     await adapter.initialize();
     const ingestion = new IngestionService(repository, config, clock, silentLogger());
@@ -116,14 +122,15 @@ describe("ingestion through durable delivery", () => {
     const repository = new Repository(database, clock);
     repository.createDelivery({
       kind: "test",
-      familyChatId: config.familyChatId,
+      householdId: "a-224",
+      familyChatId: FAMILY,
       idempotencyKey: "test",
       renderedBody: "test",
       eligibleAt: clock.now().toISOString(),
       firstAttemptDeadline: "2026-06-25T13:00:00.000Z",
       retryExpiresAt: "2026-06-25T13:00:00.000Z"
     });
-    const adapter = new FakeWhatsAppAdapter([{ id: config.familyChatId, name: "Family" }]);
+    const adapter = new FakeWhatsAppAdapter([{ id: FAMILY, name: "Family" }]);
     await adapter.initialize();
     const worker = new DeliveryWorker(repository, adapter, paths, clock, silentLogger());
     expect(await worker.tick()).toBe(false);
@@ -184,14 +191,15 @@ describe("ingestion through durable delivery", () => {
     const repository = new Repository(database, clock);
     repository.createDelivery({
       kind: "reminder",
-      familyChatId: config.familyChatId,
+      householdId: "a-224",
+      familyChatId: FAMILY,
       idempotencyKey: "late-reminder",
       renderedBody: "late",
       eligibleAt: "2026-06-25T11:58:59.000Z",
       firstAttemptDeadline: "2026-06-25T11:59:59.000Z",
       retryExpiresAt: "2026-06-25T12:04:00.000Z"
     });
-    const adapter = new FakeWhatsAppAdapter([{ id: config.familyChatId, name: "Family" }]);
+    const adapter = new FakeWhatsAppAdapter([{ id: FAMILY, name: "Family" }]);
     await adapter.initialize();
     const worker = new DeliveryWorker(repository, adapter, paths, clock, silentLogger());
     expect(await worker.tick()).toBe(false);
@@ -209,14 +217,15 @@ describe("ingestion through durable delivery", () => {
     const repository = new Repository(database, clock);
     repository.createDelivery({
       kind: "test",
-      familyChatId: config.familyChatId,
+      householdId: "a-224",
+      familyChatId: FAMILY,
       idempotencyKey: "retry-test",
       renderedBody: "test",
       eligibleAt: clock.now().toISOString(),
       firstAttemptDeadline: "2026-06-25T13:00:00.000Z",
       retryExpiresAt: "2026-06-25T13:00:00.000Z"
     });
-    const adapter = new FakeWhatsAppAdapter([{ id: config.familyChatId, name: "Family" }]);
+    const adapter = new FakeWhatsAppAdapter([{ id: FAMILY, name: "Family" }]);
     adapter.sendFailures.push(new Error("temporary connection failure"));
     await adapter.initialize();
     const worker = new DeliveryWorker(repository, adapter, paths, clock, silentLogger(), () => 0.5);
