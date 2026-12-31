@@ -1,6 +1,6 @@
 import type { Logger } from "pino";
 import type { AppPaths } from "../config/paths";
-import { loadConfig } from "../config/config";
+import { findHousehold, loadConfig } from "../config/config";
 import type { Clock } from "../core/clock";
 import type { Repository, DeliveryRecord } from "../db/repository";
 import type { WhatsAppAdapter } from "../whatsapp/adapter";
@@ -23,8 +23,10 @@ export class DeliveryWorker {
 
     const delivery = this.repository.claimDueDelivery();
     if (!delivery) return false;
+    const household = findHousehold(config, delivery.householdId);
     if (
-      delivery.familyChatId !== config.familyChatId ||
+      !household?.successfulTestAt ||
+      delivery.familyChatId !== household.familyChatId ||
       !this.repository.isScheduleActive(delivery.scheduleId)
     ) {
       this.repository.cancelClaim(delivery);

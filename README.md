@@ -1,6 +1,6 @@
 # Pani Reminder
 
-Local macOS service that monitors one WhatsApp water-management group, filters updates for home `A 224`, forwards qualifying Roman Urdu or English announcements to one family group, and sends durable reminders at exact announced times.
+Local macOS service that monitors one WhatsApp water-management group, and serves any number of homes up to 30. Each home has its own house number and its own family group. The service forwards the Roman Urdu or English announcements that apply to a home to that home's group, and sends durable reminders at exact announced times.
 
 The service uses unofficial WhatsApp Web automation. Use a dedicated, least-privilege WhatsApp account. WhatsApp can change or restrict this integration without notice.
 
@@ -19,7 +19,7 @@ The service uses unofficial WhatsApp Web automation. Use a dedicated, least-priv
 - macOS
 - Node.js `24.11.1`
 - npm `11.6.2`
-- A dedicated WhatsApp account added as a normal member of the source and family groups
+- A dedicated WhatsApp account added as a normal member of the source group and every family group
 - The Mac awake and online during operating hours
 
 ## Build and verify
@@ -38,7 +38,8 @@ npm run build
 ```bash
 npm run cli -- auth
 npm run cli -- groups list
-npm run cli -- config set-groups --source '<source-chat-id>' --family '<family-chat-id>'
+npm run cli -- config set-source --source '<source-chat-id>'
+npm run cli -- household add --home A-224 --family '<family-chat-id>'
 npm run cli -- config show
 npm run cli -- delivery test
 npm run cli -- delivery enable
@@ -51,9 +52,36 @@ The first successful daemon connection records the latest source message as the 
 Do not enable delivery until:
 
 - Automated checks pass.
-- Both chat IDs are verified.
+- Every chat ID is verified.
 - The dedicated account has only required group permissions.
 - The labelled test reaches the correct family group.
+
+## Adding more homes
+
+A home is one block letter and a house number, such as `A-224` or `b12`. Add the dedicated WhatsApp account to that home's family group, then:
+
+```bash
+npm run cli -- service stop
+npm run cli -- groups list
+npm run cli -- household add --home B-12 --family '<family-chat-id>'
+npm run cli -- delivery test --home B-12
+npm run cli -- service start
+```
+
+A home receives nothing until its own `delivery test` succeeds. Moving a home to another group requires a new test. Homes that are already running are not affected.
+
+```bash
+npm run cli -- household list
+npm run cli -- household remove --home B-12
+```
+
+Announcements that name an area go only to homes inside it. Announcements that name no area go to every home. A message that gives several areas different times goes to the review queue, not to any home.
+
+All homes share one source group and one WhatsApp account, so a WhatsApp restriction on that account stops every home.
+
+## Upgrading from the single-home version
+
+No action is needed. An existing `A 224` configuration, its test result, and its queued reminders are kept. `config set-groups` is replaced by `config set-source` and `household add`.
 
 ## Operations
 
@@ -120,11 +148,13 @@ npm run cli -- service status
 
 ## Live smoke check
 
-This sends a labelled message to the configured family group and never runs in normal tests:
+This sends a labelled message to the family group and never runs in normal tests:
 
 ```bash
 PANI_REMINDER_LIVE_SMOKE=YES npm run smoke:live
 ```
+
+With several homes, also set `PANI_REMINDER_SMOKE_HOME=A-224` to choose one.
 
 ## Known platform risk
 

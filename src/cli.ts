@@ -3,13 +3,22 @@ import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
-import { loadConfig, writeConfig, type AppConfig } from "./config/config";
+import {
+  findHousehold,
+  loadConfig,
+  parseConfig,
+  removeHousehold,
+  selectHousehold,
+  upsertHousehold,
+  writeConfig
+} from "./config/config";
 import { ensureSecureDirectories, resolveAppPaths } from "./config/paths";
 import { SystemClock } from "./core/clock";
 import { redactId, sha256 } from "./core/hash";
 import { integrityCheck, openDatabase } from "./db/database";
 import { Repository } from "./db/repository";
-import type { ConnectionState, DeliveryState } from "./domain/types";
+import { homeId, homeLabel, parseHome } from "./domain/home";
+import type { ConnectionState, DeliveryState, GroupInfo } from "./domain/types";
 import { formatTestMessage } from "./format/formatter";
 import { createLogger } from "./logging/logger";
 import {
@@ -33,9 +42,12 @@ async function main(): Promise<void> {
   if (command === "auth" && !subcommand) return auth();
   if (command === "auth" && subcommand === "reset") return authReset();
   if (command === "groups" && subcommand === "list") return groupsList();
-  if (command === "config" && subcommand === "set-groups") return configSetGroups(rest);
+  if (command === "config" && subcommand === "set-source") return configSetSource(rest);
+  if (command === "household" && subcommand === "add") return householdAdd(rest);
+  if (command === "household" && subcommand === "remove") return householdRemove(rest);
+  if (command === "household" && subcommand === "list") return householdList();
   if (command === "config" && subcommand === "show") return configShow();
-  if (command === "delivery" && subcommand === "test") return deliveryTest();
+  if (command === "delivery" && subcommand === "test") return deliveryTest(rest);
   if (command === "delivery" && subcommand === "enable") return deliveryToggle(true);
   if (command === "delivery" && subcommand === "disable") return deliveryToggle(false);
   if (command === "status") return status();
@@ -85,27 +97,69 @@ async function groupsList(): Promise<void> {
   await adapter.destroy();
 }
 
-async function configSetGroups(args: string[]): Promise<void> {
+async function configSetSource(args: string[]): Promise<void> {
   const sourceChatId = option(args, "--source");
-  const familyChatId = option(args, "--family");
-  if (!sourceChatId || !familyChatId) throw new Error("--source and --family are required");
-  if (sourceChatId === familyChatId) throw new Error("Source and family groups must be different");
+  if (!sourceChatId) throw new Error("--source is required");
+  const current = existsSync(paths.configFile) ? loadConfig(paths) : null;
+  const config = parseConfig({ ...current, sourceChatId, deliveryEnabled: false });
   const adapter = await connect(false);
-  const groups = await adapter.listGroups();
-  if (!groups.some((group) => group.id === sourceChatId))
-    throw new Error("Source group is inaccessible");
-  if (!groups.some((group) => group.id === familyChatId))
-    throw new Error("Family group is inaccessible");
-  const config: AppConfig = {
-    sourceChatId,
-    familyChatId,
-    home: { prefix: "A", number: 224 },
-    timezone: "Asia/Karachi",
-    deliveryEnabled: false
-  };
+  try {
+    await requireGroup(adapter, sourceChatId, "Source group");
+  } finally {
+    await adapter.destroy();
+  }
   writeConfig(paths, config);
-  console.log("Groups configured. Delivery remains disabled.");
-  await adapter.destroy();
+  console.log("Source group configured. Delivery is disabled.");
+}
+
+async function householdAdd(args: string[]): Promise<void> {
+  const homeText = option(args, "--home");
+  const familyChatId = option(args, "--family");
+  if (!homeText || !familyChatId) throw new Error("--home and --family are required");
+  const home = parseHome(homeText);
+  const config = upsertHousehold(loadConfig(paths), home, familyChatId);
+  const adapter = await connect(false);
+  try {
+    await requireGroup(adapter, familyChatId, "Family group");
+  } finally {
+    await adapter.destroy();
+  }
+  writeConfig(paths, config);
+  if (findHousehold(config, homeId(home))?.successfulTestAt) {
+    console.log(`${homeLabel(home)} already uses this group and has been tested.`);
+    return;
+  }
+  console.log(
+    `${homeLabel(home)} configured. It receives nothing until you run: npm run cli -- delivery test --home ${homeId(home)}`
+  );
+}
+
+function householdRemove(args: string[]): void {
+  const homeText = option(args, "--home");
+  if (!homeText) throw new Error("--home is required");
+  const home = parseHome(homeText);
+  writeConfig(paths, removeHousehold(loadConfig(paths), home));
+  console.log(
+    `${homeLabel(home)} removed. Its pending messages will not be sent. Restart the service if it is running.`
+  );
+}
+
+function householdList(): void {
+  for (const household of loadConfig(paths).households) {
+    console.log(
+      `${homeLabel(household.home)}\t${redactId(household.familyChatId)}\t${household.successfulTestAt ? "tested" : "needs delivery test"}`
+    );
+  }
+}
+
+async function requireGroup(
+  adapter: RealWhatsAppAdapter,
+  chatId: string,
+  label: string
+): Promise<GroupInfo> {
+  const group = (await adapter.listGroups()).find((candidate) => candidate.id === chatId);
+  if (!group) throw new Error(`${label} is inaccessible`);
+  return group;
 }
 
 function configShow(): void {
@@ -115,7 +169,10 @@ function configShow(): void {
       {
         ...config,
         sourceChatId: redactId(config.sourceChatId),
-        familyChatId: redactId(config.familyChatId)
+        households: config.households.map((household) => ({
+          ...household,
+          familyChatId: redactId(household.familyChatId)
+        }))
       },
       null,
       2
@@ -123,28 +180,45 @@ function configShow(): void {
   );
 }
 
-async function deliveryTest(): Promise<void> {
-  const config = loadConfig(paths);
+async function deliveryTest(args: string[]): Promise<void> {
+  const household = selectHousehold(loadConfig(paths), option(args, "--home"));
   const adapter = await connect(false);
-  const groups = await adapter.listGroups();
-  const target = groups.find((group) => group.id === config.familyChatId);
-  if (!target) {
-    throw new Error("Configured family group is inaccessible");
+  try {
+    const target = await requireGroup(adapter, household.familyChatId, "Configured family group");
+    console.log(`Sending test to: ${target.name} (${redactId(target.id)})`);
+    await adapter.sendMessage(
+      household.familyChatId,
+      formatTestMessage(household.home, clock.now())
+    );
+  } finally {
+    await adapter.destroy();
   }
-  console.log(`Sending test to: ${target.name} (${redactId(target.id)})`);
-  await adapter.sendMessage(config.familyChatId, formatTestMessage(clock.now()));
-  writeConfig(paths, { ...config, successfulTestAt: clock.now().toISOString() });
+  const config = loadConfig(paths);
+  const successfulTestAt = clock.now().toISOString();
+  writeConfig(paths, {
+    ...config,
+    households: config.households.map((candidate) =>
+      homeId(candidate.home) === homeId(household.home) &&
+      candidate.familyChatId === household.familyChatId
+        ? { ...candidate, successfulTestAt }
+        : candidate
+    )
+  });
   console.log("Test delivery acknowledged by WhatsApp.");
-  await adapter.destroy();
 }
 
 function deliveryToggle(enabled: boolean): void {
   const config = loadConfig(paths);
-  if (enabled && !config.successfulTestAt) {
+  const untested = config.households.filter((household) => !household.successfulTestAt);
+  if (enabled && untested.length === config.households.length) {
     throw new Error("A successful `delivery test` is required before enabling delivery");
   }
   writeConfig(paths, { ...config, deliveryEnabled: enabled });
   console.log(`Delivery ${enabled ? "enabled" : "disabled"}.`);
+  if (enabled && untested.length > 0) {
+    const labels = untested.map((household) => homeLabel(household.home)).join(", ");
+    console.log(`Not receiving anything until tested: ${labels}`);
+  }
 }
 
 function status(): void {
@@ -157,7 +231,11 @@ function status(): void {
           connectionStateChangedAt: repository.getState("connection_state_changed_at"),
           lastReadyAt: repository.getState("last_ready_at"),
           sourceGroup: redactId(config.sourceChatId),
-          familyGroup: redactId(config.familyChatId),
+          households: config.households.map((household) => ({
+            home: homeLabel(household.home),
+            familyGroup: redactId(household.familyChatId),
+            tested: Boolean(household.successfulTestAt)
+          })),
           deliveryEnabled: config.deliveryEnabled,
           recommendation: statusRecommendation(repository.getState("connection_state")),
           lastCleanup: repository.getState("last_maintenance_run"),
@@ -376,9 +454,13 @@ function usage(): void {
   npm run cli -- auth
   npm run cli -- auth reset
   npm run cli -- groups list
-  npm run cli -- config set-groups --source <id> --family <id>
+  npm run cli -- config set-source --source <id>
+  npm run cli -- household add --home A-224 --family <id>
+  npm run cli -- household remove --home A-224
+  npm run cli -- household list
   npm run cli -- config show
-  npm run cli -- delivery test|enable|disable
+  npm run cli -- delivery test [--home A-224]
+  npm run cli -- delivery enable|disable
   npm run cli -- status
   npm run cli -- review list [--limit N]
   npm run cli -- review mark <id> --status reviewed|ignored|corpus

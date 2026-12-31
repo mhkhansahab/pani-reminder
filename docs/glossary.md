@@ -62,11 +62,11 @@ The house, street, or numbered range covered by a water announcement, such as `A
 
 ## Home Identifier
 
-The configured home address key used for service-area matching. The current value is `A 224`.
+The configured home address key used for service-area matching. The values are configured per household, such as `A 224`.
 
 ## General Announcement
 
-An actionable update without a service-area identifier. It is treated as potentially applicable to `A 224`.
+An actionable update without a service-area identifier. It is treated as applicable to every configured home.
 
 ## Missed Reminder
 
@@ -230,7 +230,7 @@ The policy of sending new correction messages instead of deleting or rewriting p
 
 ## Household Route
 
-The configured path from one source group, through service-area matching for `A 224`, to one family group. The MVP has exactly one route.
+The configured path from one source group, through service-area matching for one home, to that home's family group. Each household has exactly one route.
 
 ## Forwarded Candidate
 

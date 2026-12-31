@@ -1,6 +1,6 @@
 # ADR 0010: Filter Updates for Home A 224
 
-- Status: Accepted
+- Status: Accepted; applied to each configured home by [ADR 0041](0041-multiple-households.md)
 - Date: 2026-06-25
 
 ## Context

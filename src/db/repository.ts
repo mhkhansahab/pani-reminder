@@ -26,6 +26,7 @@ export interface InboundRecordInput {
 export interface DeliveryRecord {
   id: string;
   kind: DeliveryKind;
+  householdId: string;
   familyChatId: string;
   inboundMessageId: string | null;
   scheduleId: string | null;
@@ -52,6 +53,7 @@ export interface ScheduleRecord {
 
 interface DeliveryCreateInput {
   kind: DeliveryKind;
+  householdId: string;
   familyChatId: string;
   inboundMessageId?: string;
   scheduleId?: string;
@@ -177,6 +179,7 @@ export class Repository {
   }
 
   insertSchedule(
+    householdId: string,
     inboundMessageId: string,
     eventKind: EventKind,
     parsed: ParsedMessage,
@@ -187,13 +190,14 @@ export class Repository {
     this.database
       .prepare(
         `INSERT INTO schedule_occurrences(
-          id, inbound_message_id, event_kind, service_area_json, source_expression,
+          id, household_id, inbound_message_id, event_kind, service_area_json, source_expression,
           local_date, local_start_time, local_end_time, timezone, utc_start, utc_end,
           precision, state, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
+        householdId,
         inboundMessageId,
         eventKind,
         JSON.stringify(parsed.areas),
@@ -216,14 +220,15 @@ export class Repository {
     this.database
       .prepare(
         `INSERT OR IGNORE INTO outgoing_deliveries(
-          id, kind, family_chat_id, inbound_message_id, schedule_id, idempotency_key,
+          id, kind, household_id, family_chat_id, inbound_message_id, schedule_id, idempotency_key,
           rendered_body, eligible_at, first_attempt_deadline, retry_expires_at,
           next_attempt_at, state, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
       )
       .run(
         id,
         input.kind,
+        input.householdId,
         input.familyChatId,
         input.inboundMessageId ?? null,
         input.scheduleId ?? null,
@@ -252,7 +257,7 @@ export class Repository {
     const from = new Date(new Date(sourceTimestamp).getTime() - 10 * 60_000).toISOString();
     const rows = this.database
       .prepare(
-        `SELECT i.id, s.utc_start AS utcStart
+        `SELECT DISTINCT i.id, s.utc_start AS utcStart
          FROM inbound_messages i
          LEFT JOIN schedule_occurrences s ON s.inbound_message_id = i.id
          WHERE i.normalized_text = ? AND i.source_timestamp BETWEEN ? AND ?`
@@ -271,15 +276,15 @@ export class Repository {
     return null;
   }
 
-  findActiveSchedules(): ScheduleRecord[] {
+  findActiveSchedules(householdId: string): ScheduleRecord[] {
     return this.database
       .prepare(
         `SELECT id, inbound_message_id AS inboundMessageId, event_kind AS eventKind,
                 source_expression AS sourceExpression, utc_start AS utcStart,
                 utc_end AS utcEnd, precision, state
-         FROM schedule_occurrences WHERE state = 'active'`
+         FROM schedule_occurrences WHERE household_id = ? AND state = 'active'`
       )
-      .all() as ScheduleRecord[];
+      .all(householdId) as ScheduleRecord[];
   }
 
   supersedeSchedules(scheduleIds: string[], state: "superseded" | "cancelled"): void {
@@ -357,7 +362,7 @@ export class Repository {
   getDelivery(id: string): DeliveryRecord | null {
     const row = this.database
       .prepare(
-        `SELECT id, kind, family_chat_id AS familyChatId,
+        `SELECT id, kind, household_id AS householdId, family_chat_id AS familyChatId,
                 inbound_message_id AS inboundMessageId, schedule_id AS scheduleId,
                 rendered_body AS renderedBody, eligible_at AS eligibleAt,
                 first_attempt_deadline AS firstAttemptDeadline,
@@ -504,7 +509,7 @@ export class Repository {
   listDeliveries(state: DeliveryState): unknown[] {
     return this.database
       .prepare(
-        `SELECT id, kind, eligible_at AS eligibleAt, attempt_count AS attemptCount,
+        `SELECT id, kind, household_id AS householdId, eligible_at AS eligibleAt, attempt_count AS attemptCount,
                 last_failure_category AS failureCategory
          FROM outgoing_deliveries WHERE state = ? ORDER BY eligible_at DESC`
       )

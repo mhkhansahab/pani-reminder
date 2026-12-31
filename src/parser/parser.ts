@@ -10,7 +10,7 @@ import {
 import { containsUrduScript, normalizeText } from "./normalize";
 
 const ZONE = "Asia/Karachi" as const;
-const HOME = { prefix: "A", number: 224 } as const;
+const DEFAULT_BLOCKS: readonly string[] = ["A"];
 
 const WATER_PATTERN = /\b(pani|water|supply)\b/;
 const CANCELLATION_PATTERN = /\b(cancel(?:led)?|mansookh|band|nahi\s+(?:ayega|chalay ga|hoga))\b/;
@@ -42,12 +42,16 @@ interface TimeMatch {
   endIndex: number;
 }
 
-export function parseCandidate(input: CandidateInput): ParsedMessage {
+/** `blocks` are the block letters of the configured homes. */
+export function parseCandidate(
+  input: CandidateInput,
+  blocks: readonly string[] = DEFAULT_BLOCKS
+): ParsedMessage {
   const normalizedText = normalizeText(input.originalText);
   const quotedNormalized = input.quoted ? normalizeText(input.quoted.originalText) : "";
-  const ownAreas = extractAreas(normalizedText);
+  const ownAreas = extractAreas(normalizedText, blocks);
   const base = {
-    areas: ownAreas.length > 0 ? ownAreas : extractAreas(quotedNormalized),
+    areas: ownAreas.length > 0 ? ownAreas : extractAreas(quotedNormalized, blocks),
     normalizedText,
     parserVersion: PARSER_VERSION
   };
@@ -56,7 +60,6 @@ export function parseCandidate(input: CandidateInput): ParsedMessage {
     return {
       ...base,
       status: "low_confidence",
-      appliesToHome: "unknown",
       occurrences: [],
       ambiguityReasons: ["unsupported_language"]
     };
@@ -79,7 +82,6 @@ export function parseCandidate(input: CandidateInput): ParsedMessage {
     return {
       ...base,
       status: "irrelevant",
-      appliesToHome: areaApplicability(base.areas),
       occurrences: [],
       ambiguityReasons: ["no_water_vocabulary"]
     };
@@ -89,15 +91,13 @@ export function parseCandidate(input: CandidateInput): ParsedMessage {
     return {
       ...base,
       status: "irrelevant",
-      appliesToHome: areaApplicability(base.areas),
       occurrences: [],
       ambiguityReasons: [isQuestion ? "question_or_discussion" : "no_actionable_intent"]
     };
   }
 
-  const appliesToHome = areaApplicability(base.areas);
   const date = resolveDate(normalizedText, input.sourceTimestampUtc);
-  const timeMatches = extractTimeMatches(normalizedText);
+  const timeMatches = extractTimeMatches(normalizedText, blocks);
   const occurrences = timeMatches.map((match) => resolveOccurrence(match, date));
   const ambiguityReasons = new Set<string>();
 
@@ -113,7 +113,7 @@ export function parseCandidate(input: CandidateInput): ParsedMessage {
   if (
     base.areas.length > 1 &&
     occurrences.length > 1 &&
-    !hasDeterministicLineAssociation(normalizedText)
+    !hasDeterministicLineAssociation(normalizedText, blocks)
   ) {
     ambiguityReasons.add("ambiguous_area_schedule_association");
   }
@@ -125,7 +125,6 @@ export function parseCandidate(input: CandidateInput): ParsedMessage {
     ...base,
     status: lowConfidence ? "low_confidence" : "actionable",
     eventKind,
-    appliesToHome,
     occurrences: deduplicated,
     ambiguityReasons: [...ambiguityReasons]
   };
@@ -145,37 +144,52 @@ function detectEventKind(text: string): EventKind {
   return "new";
 }
 
-export function extractAreas(text: string): AreaSelector[] {
-  const areas: AreaSelector[] = [];
-  const occupied = new Set<number>();
-  const rangePattern = /\ba\s*(\d{1,4})\s*(?:to|se|-)\s*(?:a\s*)?(\d{1,4})\b/g;
-  for (const match of text.matchAll(rangePattern)) {
-    const start = Number(match[1]);
-    const end = Number(match[2]);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || match.index === undefined) continue;
-    areas.push({
-      prefix: "A",
-      start: Math.min(start, end),
-      end: Math.max(start, end),
-      sourceText: match[0]
-    });
-    for (let index = match.index; index < match.index + match[0].length; index += 1)
-      occupied.add(index);
-  }
-  const exactPattern = /\ba\s*(\d{1,4})\b/g;
-  for (const match of text.matchAll(exactPattern)) {
-    if (match.index === undefined || occupied.has(match.index)) continue;
-    const number = Number(match[1]);
-    areas.push({ prefix: "A", start: number, end: number, sourceText: match[0] });
-  }
-  return areas;
+interface AreaMatch extends AreaSelector {
+  startIndex: number;
+  endIndex: number;
 }
 
-function areaApplicability(areas: AreaSelector[]): boolean {
-  if (areas.length === 0) return true;
-  return areas.some(
-    (area) => area.prefix === HOME.prefix && HOME.number >= area.start && HOME.number <= area.end
-  );
+// A number followed by one of these is a clock time or a date, not a house number.
+const NOT_A_CLOCK = "(?!\\s*(?:baje|am|pm)\\b|:\\d|[/-]\\d)";
+const AREA_PATTERN = new RegExp(
+  `\\b([a-z])\\s*(\\d{1,4})\\s*(?:to|se|-)\\s*\\1\\s*(\\d{1,4})\\b` +
+    `|\\b([a-z])\\s*(\\d{1,4})\\s*(?:to|se|-)\\s*(\\d{1,4})\\b${NOT_A_CLOCK}` +
+    `|\\b([a-z])\\s*(\\d{1,4})\\b${NOT_A_CLOCK}`,
+  "g"
+);
+
+export function extractAreas(
+  text: string,
+  blocks: readonly string[] = DEFAULT_BLOCKS
+): AreaSelector[] {
+  return findAreas(text, blocks).map(({ prefix, start, end, sourceText }) => ({
+    prefix,
+    start,
+    end,
+    sourceText
+  }));
+}
+
+function findAreas(text: string, blocks: readonly string[]): AreaMatch[] {
+  const areas: AreaMatch[] = [];
+  for (const match of text.matchAll(AREA_PATTERN)) {
+    const prefix = (match[1] ?? match[4] ?? match[7] ?? "").toUpperCase();
+    const first = Number(match[2] ?? match[5] ?? match[8]);
+    const last = Number(match[3] ?? match[6] ?? first);
+    // Chat shorthand such as "raat k 9" is not block K. Without a repeated block letter,
+    // a one or two digit number counts only for a block that has a configured home.
+    const explicit = match[1] !== undefined || first >= 100;
+    if (!explicit && !blocks.includes(prefix)) continue;
+    areas.push({
+      prefix,
+      start: Math.min(first, last),
+      end: Math.max(first, last),
+      sourceText: match[0],
+      startIndex: match.index,
+      endIndex: match.index + match[0].length
+    });
+  }
+  return areas;
 }
 
 function resolveDate(text: string, sourceTimestampUtc: string): ResolvedDate {
@@ -213,7 +227,10 @@ function resolveDate(text: string, sourceTimestampUtc: string): ResolvedDate {
   return { date: null, reason: "missing_date" };
 }
 
-function extractTimeMatches(text: string): TimeMatch[] {
+function extractTimeMatches(text: string, blocks: readonly string[]): TimeMatch[] {
+  const areas = findAreas(text, blocks);
+  const insideArea = (start: number, end: number): boolean =>
+    areas.some((area) => start < area.endIndex && end > area.startIndex);
   const matches: TimeMatch[] = [];
   const occupied: Array<[number, number]> = [];
   const period = "(am|pm|subah|dopahar|shaam|raat)";
@@ -225,6 +242,7 @@ function extractTimeMatches(text: string): TimeMatch[] {
 
   for (const match of text.matchAll(rangePattern)) {
     if (match.index === undefined) continue;
+    if (insideArea(match.index, match.index + match[0].length)) continue;
     const periodValue = match[2] ?? match[4];
     matches.push({
       sourceExpression: match[0],
@@ -255,7 +273,7 @@ function extractTimeMatches(text: string): TimeMatch[] {
       /\bbaje\b/.test(match[0]) ||
       numeric >= 13;
     if (!hasTimeCue) continue;
-    if (isInsideAreaOrDate(text, index, end)) continue;
+    if (insideArea(index, end) || isInsideDate(text, index, end)) continue;
     matches.push({
       sourceExpression: match[0],
       startRaw: raw,
@@ -267,9 +285,9 @@ function extractTimeMatches(text: string): TimeMatch[] {
   return matches.sort((a, b) => a.startIndex - b.startIndex);
 }
 
-function isInsideAreaOrDate(text: string, start: number, end: number): boolean {
+function isInsideDate(text: string, start: number, end: number): boolean {
   const context = text.slice(Math.max(0, start - 3), Math.min(text.length, end + 4));
-  return /\ba\s*\d/i.test(context) || /\d[/-]\d/.test(context);
+  return /\d[/-]\d/.test(context);
 }
 
 function resolveOccurrence(match: TimeMatch, dateResult: ResolvedDate): ParsedOccurrence {
@@ -386,11 +404,11 @@ function deduplicateOccurrences(occurrences: ParsedOccurrence[]): ParsedOccurren
   });
 }
 
-function hasDeterministicLineAssociation(text: string): boolean {
+function hasDeterministicLineAssociation(text: string, blocks: readonly string[]): boolean {
   const paragraphs = text.split(/\n\s*\n/);
   return paragraphs.every((paragraph) => {
-    const areaCount = extractAreas(paragraph).length;
-    const scheduleCount = extractTimeMatches(paragraph).length;
+    const areaCount = extractAreas(paragraph, blocks).length;
+    const scheduleCount = extractTimeMatches(paragraph, blocks).length;
     return areaCount <= 1 || scheduleCount <= 1;
   });
 }

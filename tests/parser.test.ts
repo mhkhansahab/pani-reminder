@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { areasApplyToHome } from "../src/domain/home";
 import { parseCandidate } from "../src/parser/parser";
 
+const HOME = { prefix: "A", number: 224 };
 const SOURCE_TIME = "2026-06-25T12:00:00.000Z";
 
 function parse(text: string) {
@@ -16,7 +18,7 @@ describe("deterministic parser", () => {
   it("parses the representative A 205-A 244 announcement", () => {
     const result = parse("A 205 to A 244\nPani aj rat 9:30 bajay chalay ga.");
     expect(result.status).toBe("actionable");
-    expect(result.appliesToHome).toBe(true);
+    expect(areasApplyToHome(result.areas, HOME)).toBe(true);
     expect(result.eventKind).toBe("new");
     expect(result.occurrences).toHaveLength(1);
     expect(result.occurrences[0]?.startUtc).toBe("2026-06-25T16:30:00.000Z");
@@ -24,14 +26,14 @@ describe("deterministic parser", () => {
   });
 
   it("recognizes joined and dashed home IDs", () => {
-    expect(parse("A224 pani aj 9 pm chalay ga").appliesToHome).toBe(true);
-    expect(parse("a-224 water today 21:00 will start").appliesToHome).toBe(true);
+    expect(areasApplyToHome(parse("A224 pani aj 9 pm chalay ga").areas, HOME)).toBe(true);
+    expect(areasApplyToHome(parse("a-224 water today 21:00 will start").areas, HOME)).toBe(true);
   });
 
   it("rejects a clearly out-of-area announcement", () => {
     const result = parse("A 100 to A 200\nPani aj raat 9 baje chalay ga");
     expect(result.status).toBe("actionable");
-    expect(result.appliesToHome).toBe(false);
+    expect(areasApplyToHome(result.areas, HOME)).toBe(false);
   });
 
   it("ignores irrelevant water discussion and questions", () => {
@@ -98,7 +100,7 @@ describe("deterministic parser", () => {
       }
     });
     expect(result.eventKind).toBe("correction");
-    expect(result.appliesToHome).toBe(true);
+    expect(areasApplyToHome(result.areas, HOME)).toBe(true);
     expect(result.occurrences[0]?.startUtc).toBe("2026-06-25T17:00:00.000Z");
 
     const missingDate = parseCandidate({
@@ -113,5 +115,52 @@ describe("deterministic parser", () => {
     });
     expect(missingDate.occurrences[0]?.startUtc).toBeNull();
     expect(missingDate.ambiguityReasons).toContain("missing_date");
+  });
+
+  it("reads areas in other blocks", () => {
+    const areas = (text: string, blocks?: string[]) =>
+      parseCandidate(
+        {
+          messageKey: "message-1",
+          originalText: text,
+          sourceTimestampUtc: SOURCE_TIME,
+          isForwarded: false
+        },
+        blocks
+      ).areas.map(({ prefix, start, end }) => [prefix, start, end]);
+    expect(areas("B 100 to B 200 pani aj 9 pm chalay ga")).toEqual([["B", 100, 200]]);
+    expect(areas("b-105 se 120 pani aj 9 pm chalay ga")).toEqual([["B", 105, 120]]);
+    expect(areas("C 5 pani aj 9 pm chalay ga", ["C"])).toEqual([["C", 5, 5]]);
+    expect(areas("A 100 to B 200 pani aj 9 pm chalay ga")).toEqual([
+      ["A", 100, 100],
+      ["B", 200, 200]
+    ]);
+  });
+
+  it("does not mistake clock times or shorthand for areas", () => {
+    for (const text of [
+      "Pani aj raat k 9 baje chalay ga",
+      "Pani aj raat k 9:30 baje chalay ga",
+      "Pani aj b 9 pm chalay ga"
+    ]) {
+      const result = parseCandidate(
+        {
+          messageKey: "message-1",
+          originalText: text,
+          sourceTimestampUtc: SOURCE_TIME,
+          isForwarded: false
+        },
+        ["A", "B", "K"]
+      );
+      expect(result.areas).toEqual([]);
+      expect(result.occurrences[0]?.startUtc).not.toBeNull();
+    }
+    expect(parse("Pani aj raat k 9 chalay ga").areas).toEqual([]);
+  });
+
+  it("keeps the time after a dash separate from the house number", () => {
+    const result = parse("A 224 - 9 pm aj pani chalay ga");
+    expect(result.areas).toMatchObject([{ start: 224, end: 224 }]);
+    expect(result.occurrences[0]?.startUtc).toBe("2026-06-25T16:00:00.000Z");
   });
 });

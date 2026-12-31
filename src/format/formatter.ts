@@ -1,4 +1,5 @@
 import { DateTime } from "luxon";
+import { homeLabel, type Home } from "../domain/home";
 import type { EventKind, ParsedMessage, ParsedOccurrence } from "../domain/types";
 
 const HEADER = "🤖 Automated water update";
@@ -34,8 +35,13 @@ function formatOccurrence(occurrence: ParsedOccurrence, now: Date): string {
   return `${dateLabel} at ${start.toFormat("h:mm a")}`;
 }
 
-export function formatFamilyUpdate(parsed: ParsedMessage, originalText: string, now: Date): string {
-  const lines = [HEADER, "", `💧 ${eventLabel(parsed.eventKind)} for A 224`];
+export function formatFamilyUpdate(
+  home: Home,
+  parsed: ParsedMessage,
+  originalText: string,
+  now: Date
+): string {
+  const lines = [HEADER, "", `💧 ${eventLabel(parsed.eventKind)} for ${homeLabel(home)}`];
   const exact = parsed.occurrences.filter((occurrence) => occurrence.startUtc);
   const ambiguous =
     parsed.occurrences.some((occurrence) => !occurrence.startUtc) || exact.length === 0;
@@ -52,28 +58,32 @@ export function formatFamilyUpdate(parsed: ParsedMessage, originalText: string, 
   return lines.join("\n");
 }
 
-export function formatReminder(occurrence: ParsedOccurrence, originalText: string): string {
+export function formatReminder(
+  home: Home,
+  occurrence: ParsedOccurrence,
+  originalText: string
+): string {
   const lines = [HEADER, ""];
   if (occurrence.endUtc && occurrence.startUtc) {
     const start = DateTime.fromISO(occurrence.startUtc, { zone: "utc" }).setZone(ZONE);
     const end = DateTime.fromISO(occurrence.endUtc, { zone: "utc" }).setZone(ZONE);
     lines.push(
-      `💧 The announced water-supply window for A 224 starts now (${start.toFormat(
+      `💧 The announced water-supply window for ${homeLabel(home)} starts now (${start.toFormat(
         "h:mm a"
       )}–${end.toFormat("h:mm a")}). Please check the supply.`
     );
   } else {
-    lines.push("💧 Water should be available now for A 224. Please check the supply.");
+    lines.push(`💧 Water should be available now for ${homeLabel(home)}. Please check the supply.`);
   }
   lines.push("", "Original:", originalText);
   return lines.join("\n");
 }
 
-export function formatTestMessage(now: Date): string {
+export function formatTestMessage(home: Home, now: Date): string {
   return [
     HEADER,
     "",
-    "✅ Test delivery",
+    `✅ Test delivery for ${homeLabel(home)}`,
     `Sent from the local automation setup at ${DateTime.fromJSDate(now)
       .setZone(ZONE)
       .toFormat("dd LLL yyyy, h:mm:ss a")}.`,

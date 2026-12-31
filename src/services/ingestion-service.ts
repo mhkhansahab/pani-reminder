@@ -1,7 +1,8 @@
 import type { Logger } from "pino";
-import type { AppConfig } from "../config/config";
+import type { AppConfig, Household } from "../config/config";
 import type { Clock } from "../core/clock";
 import { sha256 } from "../core/hash";
+import { areasApplyToHome, homeId } from "../domain/home";
 import type { ParsedMessage, ParsedOccurrence, IncomingMessage } from "../domain/types";
 import { formatFamilyUpdate, formatReminder } from "../format/formatter";
 import { parseCandidate } from "../parser/parser";
@@ -35,13 +36,19 @@ export class IngestionService {
       return { inboundId: null };
     }
 
-    const parsed = parseCandidate({
-      messageKey: message.messageKey,
-      originalText: message.originalText,
-      sourceTimestampUtc: message.sourceTimestampUtc,
-      isForwarded: message.isForwarded,
-      ...(message.quoted ? { quoted: message.quoted } : {})
-    });
+    const parsed = parseCandidate(
+      {
+        messageKey: message.messageKey,
+        originalText: message.originalText,
+        sourceTimestampUtc: message.sourceTimestampUtc,
+        isForwarded: message.isForwarded,
+        ...(message.quoted ? { quoted: message.quoted } : {})
+      },
+      this.config.households.map((household) => household.home.prefix)
+    );
+    const households = this.config.households.filter((household) =>
+      areasApplyToHome(parsed.areas, household.home)
+    );
     const externalKey = sha256(message.messageKey);
     const revisionKey = sha256(message.revisionKey);
     const starts = parsed.occurrences
@@ -59,7 +66,7 @@ export class IngestionService {
       {
         messageKeyHash: externalKey,
         parsedStatus: parsed.status,
-        appliesToHome: parsed.appliesToHome,
+        matchingHouseholds: households.length,
         eventKind: parsed.eventKind,
         occurrenceCount: parsed.occurrences.length,
         ambiguityReasons: parsed.ambiguityReasons
@@ -108,11 +115,13 @@ export class IngestionService {
       if (parsed.status === "low_confidence") {
         this.repository.insertReview(inboundId, parsed);
         this.logger.info({ inboundId }, "source message sent to review queue");
-      } else if (parsed.status === "actionable" && parsed.appliesToHome === true) {
-        this.applyActionable(inboundId, message, parsed, revisionOf?.id);
+      } else if (parsed.status === "actionable" && households.length > 0) {
+        for (const household of households) {
+          this.applyActionable(household, inboundId, message, parsed, revisionOf?.id);
+        }
       } else {
         this.logger.info(
-          { inboundId, parsedStatus: parsed.status, appliesToHome: parsed.appliesToHome },
+          { inboundId, parsedStatus: parsed.status, matchingHouseholds: households.length },
           "source message recorded without delivery"
         );
       }
@@ -129,17 +138,19 @@ export class IngestionService {
   }
 
   private applyActionable(
+    household: Household,
     inboundId: string,
     message: IncomingMessage,
     parsed: ParsedMessage,
     revisionOfInboundId?: string
   ): void {
     const now = this.clock.now();
+    const householdId = homeId(household.home);
     const eventKind = parsed.eventKind ?? "new";
     const correlated =
       eventKind === "new" && !revisionOfInboundId
         ? []
-        : this.correlate(message, parsed, revisionOfInboundId);
+        : this.correlate(householdId, message, parsed, revisionOfInboundId);
     if (correlated.length > 0) {
       this.repository.supersedeSchedules(
         correlated.map((schedule) => schedule.id),
@@ -156,22 +167,27 @@ export class IngestionService {
         : eventKind === "new"
           ? "family_update"
           : "correction";
-    const updateBody = formatFamilyUpdate(parsed, message.originalText, now);
+    const updateBody = formatFamilyUpdate(household.home, parsed, message.originalText, now);
     this.repository.createDelivery({
       kind: updateKind,
-      familyChatId: this.config.familyChatId,
+      householdId,
+      familyChatId: household.familyChatId,
       inboundMessageId: inboundId,
-      idempotencyKey: `update:${sha256(message.messageKey)}:${sha256(message.revisionKey)}`,
+      idempotencyKey: `update:${householdId}:${sha256(message.messageKey)}:${sha256(message.revisionKey)}`,
       renderedBody: updateBody,
       eligibleAt: now.toISOString(),
       firstAttemptDeadline: new Date(now.getTime() + 60 * 60_000).toISOString(),
       retryExpiresAt: new Date(now.getTime() + 60 * 60_000).toISOString()
     });
-    this.logger.info({ inboundId, kind: updateKind }, "family update delivery created");
+    this.logger.info(
+      { inboundId, householdId, kind: updateKind },
+      "family update delivery created"
+    );
 
     if (eventKind === "cancellation") return;
     for (const occurrence of parsed.occurrences) {
       this.createScheduleAndReminder(
+        household,
         inboundId,
         eventKind,
         parsed,
@@ -182,15 +198,18 @@ export class IngestionService {
   }
 
   private createScheduleAndReminder(
+    household: Household,
     inboundId: string,
     eventKind: "new" | "correction" | "delay",
     parsed: ParsedMessage,
     occurrence: ParsedOccurrence,
     originalText: string
   ): void {
+    const householdId = homeId(household.home);
     const start = occurrence.startUtc ? new Date(occurrence.startUtc) : null;
     const exactFuture = start && start.getTime() > this.clock.now().getTime();
     const scheduleId = this.repository.insertSchedule(
+      householdId,
       inboundId,
       eventKind,
       parsed,
@@ -201,27 +220,29 @@ export class IngestionService {
 
     this.repository.createDelivery({
       kind: "reminder",
-      familyChatId: this.config.familyChatId,
+      householdId,
+      familyChatId: household.familyChatId,
       inboundMessageId: inboundId,
       scheduleId,
       idempotencyKey: `reminder:${scheduleId}`,
-      renderedBody: formatReminder(occurrence, originalText),
+      renderedBody: formatReminder(household.home, occurrence, originalText),
       eligibleAt: occurrence.startUtc,
       firstAttemptDeadline: new Date(start.getTime() + 60_000).toISOString(),
       retryExpiresAt: new Date(start.getTime() + 5 * 60_000).toISOString()
     });
     this.logger.info(
-      { inboundId, scheduleId, eligibleAt: occurrence.startUtc },
+      { inboundId, householdId, scheduleId, eligibleAt: occurrence.startUtc },
       "reminder delivery created"
     );
   }
 
   private correlate(
+    householdId: string,
     message: IncomingMessage,
     parsed: ParsedMessage,
     revisionOfInboundId?: string
   ): ScheduleRecord[] {
-    const active = this.repository.findActiveSchedules();
+    const active = this.repository.findActiveSchedules(householdId);
     if (revisionOfInboundId) {
       const revisionSchedules = active.filter(
         (schedule) => schedule.inboundMessageId === revisionOfInboundId
